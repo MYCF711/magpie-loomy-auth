@@ -70,7 +70,7 @@ import {
 } from "./src/constants.mjs"
 import { claimDailyQuota, loginBySmsCode, fetchBalances, sendSmsCode, fetchOnboarding, claimAllTasks, fetchInviteCodes, bindInviteCode, fetchActivation } from "./src/api.mjs"
 import { staticModels, liveModels } from "./src/models.mjs"
-import { readUsage, publicUsage, quotaToRemember, clearUsageCache } from "./src/usage.mjs"
+import { readUsage, publicUsage, quotaToRemember, clearUsageCache, hotUsage } from "./src/usage.mjs"
 import { chatFetch } from "./src/chat.mjs"
 import { inviteCandidates, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
 import { createTeamModeController } from "./src/team-mode.mjs"
@@ -358,7 +358,9 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             // ⚠ 每次重新读 auth —— 可能已被写回/标记
             const fresh = await getAuth()
             const current = _pure.credentialOf(fresh) ?? credential
-            const usageValue = await readUsage(current).catch(() => undefined)
+            // ⚠ 热路径**只读缓存**，一个额外请求都不发（见 `usage.mjs` 的 `hotUsage`）：
+            //   以前这里会顺手拉余额、乃至翻最多 6 页流水，既拖慢首字，也自己给自己加限流。
+            const usageValue = hotUsage(current)
             return chatFetch({
               input,
               init,

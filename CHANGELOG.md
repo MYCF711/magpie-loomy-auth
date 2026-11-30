@@ -3,6 +3,25 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.2.0 — 2026-12-01
+
+**429 不再是「整张卡变红」：上游忙只重试、账号没额度才记限流**
+
+- 新增 `src/resilience.mjs`：把上游失败分成 **忙 / 没钱 / 裸 429** 三档。
+  实测现场是 `limit-notices.json` 里那条 `429 · 模型服务当前繁忙，请稍候` —— 那是**模型后端实例忙**，
+  却被宿主当成了账号限流。
+- 「修复」忙的 429 不再原样透传：先当场退避重试（默认 700/1600/3200ms，总预算 6 秒，可用
+  `LOOMY_BUSY_ATTEMPTS` / `LOOMY_BUSY_BUDGET_MS` / `LOOMY_BUSY_DELAYS` 覆盖）；仍不可用则回
+  **503 `upstream_unavailable`**（宿主退避 + 换号，不把这个号记成限流）。
+- 「修复」`积分余额不足` 这类账号级失败→ **429 `rate_limited` + `Retry-After`（到业务日重置）**，
+  不再以 400 硬失败的形式摔给 agent。
+- 「修复」连接层失败不再落 502（502 表示「请求本身有问题」，宿主既不退避也不换号）：
+  断连/拒连 → 503，超时 → 504。
+- 「性能」请求热路径**零额外请求**：以前每次聊天都可能顺手拉 `/points/balance`、乃至翻最多 6 页
+  `/points/records` 推额度上限；现在只读卡片缓存（10 分钟内有效），读不到就放行。
+- 「修复」本地额度闸的 429 带 `Retry-After` 与 `x-loomy-gate`，宿主不会每分钟重新派活。
+- 每次忙重试都换新的 `traceparent` / `MsgId`；图片形态重发仍复用同一条消息的追踪头。
+
 ## 0.1.36 — 2026-11-23
 
 **并入「脱离客户端」这条线的能力：安全加固 + 提示词剥离 + 会话亲和**

@@ -10,6 +10,11 @@
 //   ③ HTTP 200 + 信封 `{code:"100002"}` 的失效响应 → 打上
 //      `X-Magpie-Sign-In: expired`（magpie 据此标记账号）
 //   ④ 本地额度闸：**已知**两池皆空时直接回 429，不白撞上游
+//   ④' 上游失败分层（见 `src/resilience.mjs`）：
+//      · 「模型服务当前繁忙」这类**忙** → 当场退避重试，仍忙回 503（宿主退避/换号，
+//        不把这个号记成限流）；不再把忙的 429 原样透传成「429 限流」
+//      · 「积分余额不足」这类**没钱** → 429 + `Retry-After`（到下一个业务日）
+//      · 认不出的 429 → 原样透传（真限流，交给宿主）
 //   ⑤ 「内容太长了」的 400/413/422 → 把文案换成 magpie `tooLongRe` 认得的中文写法，
 //      否则整轮会话会以 400 失败（详见 `rewriteTooLongRefusal` 的注释）
 //
@@ -24,10 +29,20 @@ import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES } from "./constants.mjs"
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
 import { exhausted } from "./usage.mjs"
+import {
+  BUSY_ATTEMPTS,
+  BUSY_BUDGET_MS,
+  BUSY_MAX_WAIT_MS,
+  busyDelayMs,
+  classifyUpstream,
+  retryAfterMs,
+  secondsUntilReset,
+  shouldRetry,
+} from "./resilience.mjs"
 
 const { businessCode, isAuthErrorCode, prefersTagFormat, rewriteImagesToTags } = _pure
 
-export async function chatFetch({ input, init, credential, session, usageValue }) {
+export async function chatFetch({ input, init, credential, session, usageValue, fetcher = fetch }) {
   const request = input instanceof Request ? new Request(input, init) : null
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (request?.url ?? "")
 
@@ -42,16 +57,22 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   //    取 `rate_limited`（429 · 可退避 · 换号有救）。自造 `insufficient_points` 属于
   //    词表外的码 —— 宿主不认识就既不退避也不换号，CI 也会直接判失败。
   if (usageValue && exhausted(usageValue)) {
-    return jsonResponse(429, {
-      error: {
-        message: usageValue._team
-          ? "Loomy 团队积分或今日团队额度已耗尽，请等待额度恢复或切换账号"
-          : "Loomy 积分已耗尽（今日额度与永久积分均为 0），请签到或更换账号",
-        type: "rate_limit_error",
-        code: ERROR_CODES.rateLimited,
-        status: 429,
+    return jsonResponse(
+      429,
+      {
+        error: {
+          message: usageValue._team
+            ? "Loomy 团队积分或今日团队额度已耗尽，请等待额度恢复或切换账号"
+            : "Loomy 积分已耗尽（今日额度与永久积分均为 0），请签到或更换账号",
+          type: "rate_limit_error",
+          code: ERROR_CODES.rateLimited,
+          status: 429,
+        },
       },
-    })
+      // 额度是**按业务日**回来的，不是几十秒后。给宿主一个到重置点的 `Retry-After`，
+      // 它才不会每分钟把这个已知没额度的号重新派活（那会变成一串假的「429 限流」）。
+      { "retry-after": String(secondsUntilReset()), "x-loomy-gate": "exhausted" },
+    )
   }
 
   let model = ""
@@ -85,14 +106,14 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   const signal = callerSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS)
   const target = request ? request.url : url
 
-  const incoming = new Headers(request ? request.headers : init?.headers)
+  const baseHeaders = new Headers(request ? request.headers : init?.headers)
   // `user-agent` 必须进跳过名单：magpie 递给插件的是它自己的 `magpie/<version>`，
   // 原样转发就是这个插件在替「第三方客户端」投标（上游网关按 `<product>/<version>` 认人，
   // 命中即 403 TM.00000001）。下面统一换成官方 Loomy 客户端的 UA。
   //
   // `x-loomy-session` 是本插件**自己**在 `chat.headers` 钩子里加的会话关联头，
   // 官方客户端没有这个头 —— 不上游，只借它推 `ChatId`（同一会话同一个值）。
-  const magpieSession = incoming.get("x-loomy-session") ?? ""
+  const magpieSession = baseHeaders.get("x-loomy-session") ?? ""
   for (const key of [
     "authorization",
     "x-api-key",
@@ -102,35 +123,83 @@ export async function chatFetch({ input, init, credential, session, usageValue }
     "user-agent",
     "x-loomy-session",
   ]) {
-    incoming.delete(key)
+    baseHeaders.delete(key)
   }
-  incoming.set("token", session)
-  incoming.set("Authorization", `Bearer ${session}`)
-  incoming.set("user-agent", CLIENT_UA)
-  if (bodyText) incoming.set("Content-Type", "application/json")
+  baseHeaders.set("token", session)
+  baseHeaders.set("Authorization", `Bearer ${session}`)
+  baseHeaders.set("user-agent", CLIENT_UA)
+  if (bodyText) baseHeaders.set("Content-Type", "application/json")
 
   // 官方客户端 0.9.39 的追踪头（逆向见 `src/tracing.mjs` 顶部）：
   // traceparent **必带**，缺了上游会挂住直到超时；ChatId/MsgId/TurnId/InvokeOrigin/
   // X-Loomy-Request-Purpose/loomy-version 同属一条请求的协议面。
   // 只给 `/chat/completions` 加 —— 生图/embedding 不是这套契约。
-  if (/\/chat\/completions\/?$/.test(target)) {
-    for (const [key, value] of Object.entries(chatTracingHeaders({ sessionId: magpieSession }))) {
-      incoming.set(key, value)
-    }
-  }
-  const sendOnce = (body) =>
-    fetch(target, { ...(init ?? {}), method, headers: incoming, body: body || undefined, signal })
+  const isChatPath = /\/chat\/completions\/?$/.test(target)
 
-  let response
-  try {
-    response = await sendOnce(bodyText)
-  } catch (error) {
-    // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理（回 502）
-    if (callerSignal?.aborted) throw error
-    return jsonResponse(502, {
-      error: { message: `Loomy 请求失败：${error?.message ?? error}`, type: "api_error" },
-    })
+  /**
+   * 每次尝试都重新造一份 headers。
+   *
+   * `traceparent` / `MsgId` 是**一条消息**的协议面，所以这里分两档：
+   *   · 忙重试 = 同一条消息的另一次投递 ⇒ 换新的（`renew`）
+   *   · 图片形态重发 = **同一条消息**换个格式再投 ⇒ 复用同一份（不换 MsgId）
+   * 其余头（token 双头、UA、Content-Type）每次完全一样。
+   */
+  let cachedHeaders = null
+  const headersFor = (renew) => {
+    if (!renew && cachedHeaders) return new Headers(cachedHeaders)
+    const headers = new Headers(baseHeaders)
+    if (isChatPath) {
+      for (const [key, value] of Object.entries(chatTracingHeaders({ sessionId: magpieSession }))) {
+        headers.set(key, value)
+      }
+    }
+    cachedHeaders = headers
+    return new Headers(headers)
   }
+
+  const sendOnce = (body, { renewTracing = false } = {}) =>
+    fetcher(target, { ...(init ?? {}), method, headers: headersFor(renewTracing), body: body || undefined, signal })
+
+  // ── 发送 + 上游失败分层（详见 `src/resilience.mjs` 顶部）──────────────────
+  //
+  // ⚠ 只读 400 / 429 / 5xx 的响应体（都很小）。2xx 一律不碰 —— 那是 SSE 干流。
+  let response
+  let busyRetries = 0
+  let spentBackoffMs = 0
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await sendOnce(bodyText, { renewTracing: attempt > 0 })
+    } catch (error) {
+      // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理
+      if (callerSignal?.aborted) throw error
+      return networkFailure(error)
+    }
+
+    if (!INSPECT_STATUS.has(response.status)) break
+
+    const text = await peekErrorText(response)
+    const kind = classifyUpstream(response.status, text)
+
+    // 「积分余额不足」：账号级、今天之内不会自己好 ⇒ 429 + 到重置点的 Retry-After
+    if (kind === "money") return vendorOutOfPoints(text, response.status)
+
+    // 认不出的 429 是真限流：原样透传，让宿主按它自己的退避表处理
+    if (!shouldRetry(response.status, kind)) break
+
+    // 忙 / 5xx：当场退避重试。次数或预算用尽就交回宿主（别把用户拖在这里）
+    const nextWait = retryAfterMs(response) ?? busyDelayMs(attempt)
+    const outOfAttempts = attempt + 1 >= BUSY_ATTEMPTS
+    const outOfBudget = nextWait > BUSY_MAX_WAIT_MS || spentBackoffMs + nextWait > BUSY_BUDGET_MS
+    if (outOfAttempts || outOfBudget) {
+      return busyGiveUp(text, response, busyRetries + 1)
+    }
+    spentBackoffMs += nextWait
+    busyRetries += 1
+    await sleep(nextWait, callerSignal)
+  }
+
+  // 重试过才拿到的好响应：留个排障头（改 body 时不能，2xx 只加头）
+  if (busyRetries > 0 && response.ok) response = withBusyRetryHeader(response, busyRetries)
 
   // ②' 图片格式兜底（实测 2026-11-08）：网关的后端路由会漂移 —— 同一个 model 名
   //    不一定落同一个后端，而讯飞自研后端（iflytek-spark-loomy / alibaba-dashscope）
@@ -346,10 +415,171 @@ async function rewriteTooLongRefusal(response, requestChars = 0) {
   return new Response(rewritten, { status: outStatus, statusText: response.statusText, headers })
 }
 
-function jsonResponse(status, payload) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { "Content-Type": "application/json" },
+function jsonResponse(status, payload, headers = {}) {
+  // ⚠ `Headers` 的条目不是可枚举属性 —— 直接 `{...headers}` 会把它整份丢掉。
+  const merged = headers instanceof Headers ? new Headers(headers) : new Headers(headers)
+  merged.set("Content-Type", "application/json")
+  return new Response(JSON.stringify(payload), { status, headers: merged })
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 上游失败分层（429 分「忙」和「没钱」，见 src/resilience.mjs）
+// ════════════════════════════════════════════════════════════════════
+
+/**
+ * 需要读 body 才判得出的状态码。
+ *
+ * ⚠ 只放这七个：2xx 是 SSE 干流，读一下就废了；其余 4xx 的语义与文案无关。
+ */
+const INSPECT_STATUS = new Set([400, 429, 500, 502, 503, 504, 529])
+
+/** 读一份错误体（clone，原 Response 仍可交回调用方/后续分支）。 */
+async function peekErrorText(response) {
+  try {
+    return await response.clone().text()
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * 从错误体里取「上游自己说的那句话」。
+ *
+ * 上游两种形态都有：`{error:{message}}` 信封，和裸文本/`desc`。取不到就给空串，
+ * 由调用方补一句自己的话（不许把「服务异常」这种空话当 message —— R7）。
+ */
+function upstreamSaid(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  try {
+    const payload = JSON.parse(raw)
+    const candidate = payload?.error?.message ?? payload?.desc ?? payload?.message ?? payload?.msg
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim().slice(0, 300)
+  } catch {
+    // 非 JSON：整份当消息
+  }
+  return raw.slice(0, 300)
+}
+
+/**
+ * 请求**没拿到响应**时的回答（ERROR-CODES §2 / R8）。
+ *
+ * ⚠ 不许落 502：502 的意思是「上游给了明确的错误体，请求本身有问题」——
+ *   宿主读到它既不退避也不换号，把一次网络抖动摔成硬失败（本机实测过一次
+ *   `fetch failed` 就这样变成了用户看到的 502）。
+ *   超时 → 504 `upstream_timeout`；断连/拒连/DNS → 503 `upstream_unavailable`。
+ */
+function networkFailure(error) {
+  const detail = String(error?.message ?? error)
+  const cause = error?.cause?.code ? ` · ${error.cause.code}` : ""
+  const timedOut =
+    error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR"
+  return timedOut
+    ? jsonResponse(504, {
+        error: {
+          message: `Loomy 请求超时：${CHAT_TIMEOUT_MS / 1000} 秒内没有完成（${detail}${cause}）`,
+          type: "upstream_error",
+          code: ERROR_CODES.upstreamTimeout,
+          status: 504,
+        },
+      })
+    : jsonResponse(503, {
+        error: {
+          message: `Loomy 连不上上游（${detail}${cause}）`,
+          type: "upstream_error",
+          code: ERROR_CODES.upstreamUnavailable,
+          status: 503,
+        },
+      })
+}
+
+/**
+ * 「积分余额不足」→ 429 `rate_limited` + 到业务日重置的 `Retry-After`。
+ *
+ * 为什么不原样透传那个 400：400 在宿主眼里是「这次请求本身有问题」——
+ * 不换号、不退避，用户只能反复撞同一堵墙。而钱没了是**账号级**状态，
+ * 词表里对应的就是 429 `rate_limited`（可退避、换号有救）。
+ */
+function vendorOutOfPoints(text, vendorStatus) {
+  const said = upstreamSaid(text)
+  return jsonResponse(
+    429,
+    {
+      error: {
+        message: `Loomy 积分余额不足${said ? `（上游原文：${said}）` : ""}；额度按业务日重置，今日内不会自行恢复`,
+        type: "rate_limit_error",
+        code: ERROR_CODES.rateLimited,
+        status: 429,
+      },
+    },
+    {
+      "retry-after": String(secondsUntilReset()),
+      "x-loomy-vendor-status": String(vendorStatus),
+    },
+  )
+}
+
+/**
+ * 重试次数/预算用尽。
+ *
+ * · 上游本来就是 5xx ⇒ **原样**交回（宿主的判据一样，别编一个别的状态码）；
+ * · 上游是 429「忙」  ⇒ 改成 **503 `upstream_unavailable`**（见文件顶部说明）。
+ */
+function busyGiveUp(text, response, tries) {
+  const said = upstreamSaid(text)
+  const status = Number(response?.status)
+  const headers = new Headers(response?.headers)
+  headers.set("x-loomy-busy-retries", String(tries))
+  if (status !== 429 && status !== 529) {
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }
+  const passthrough = new Headers(response?.headers)
+  // body 换成了我们自己的 JSON，原 length/encoding 不再成立
+  passthrough.delete("content-length")
+  passthrough.delete("content-encoding")
+  passthrough.set("x-loomy-vendor-status", "429")
+  passthrough.set("x-loomy-busy-retries", String(tries))
+  return jsonResponse(
+    503,
+    {
+      error: {
+        message: `Loomy 上游繁忙${said ? `（上游原文：${said}）` : ""}，已重试 ${Math.max(0, tries - 1)} 次仍不可用`,
+        type: "upstream_error",
+        code: ERROR_CODES.upstreamUnavailable,
+        status: 503,
+      },
+    },
+    passthrough,
+  )
+}
+
+/** 重试后成功：只加排障头，body 仍是上游那条流（不解包）。 */
+function withBusyRetryHeader(response, tries) {
+  const headers = new Headers(response.headers)
+  headers.set("x-loomy-busy-retries", String(tries))
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+/** 可被调用方 abort 打断的等待。 */
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("aborted"))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error("aborted"))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener?.("abort", onAbort, { once: true })
   })
 }
 

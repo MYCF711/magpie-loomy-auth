@@ -24,9 +24,15 @@
 //
 // 按 session 键控，成功/失败分别存：失败短 TTL（5s）让用户重试立刻生效，
 // 不能把一次网络抖动缓存 60 秒、让界面 60 秒都显示「查询失败」。
+//
+// ⚠ 请求热路径（`loader` 的 fetch）**只读这里**，不发任何网络请求：
+//   一次聊天请求背后可能跟着 `/points/balance` + 最多 6 页 `/points/records`
+//   （见 `fetchDailyLedger` 的翻页上限）—— 那既拖慢首字，也是**自己给自己加限流**。
+//   热路径要的只是「这个号是不是已知没额度」，卡片路径（`usage()`）本来就会
+//   定时刷新这份缓存，够用；读不到就放行，让上游用一句明确的话回答。
 
 import { _pure } from "./pure.mjs"
-import { USAGE_CACHE_TTL_MS, USAGE_FAIL_TTL_MS, USAGE_LEAD_POINTS } from "./constants.mjs"
+import { USAGE_CACHE_TTL_MS, USAGE_FAIL_TTL_MS, USAGE_HOT_TTL_MS, USAGE_LEAD_POINTS } from "./constants.mjs"
 import { fetchBalances, fetchDailyLedger } from "./api.mjs"
 import { readTeamUsage } from "./team.mjs"
 
@@ -35,12 +41,30 @@ const { beijingCycleDate, balanceLine, windowsOf } = _pure
 const cache = new Map() // session -> { at, value }
 
 /**
+ * 热路径读数：**只读缓存**，绝不发请求。
+ *
+ * 返回 `undefined` 表示没有可用的近期读数 —— 调用方据此**放行**（宁可让上游
+ * 回一次明确的错误，也不要因为本地没读到数就把一个好好的号挡住）。
+ */
+export function hotUsage(credential, now = Date.now()) {
+  if (!credential?.session) return undefined
+  const hit = cache.get(credential.session)
+  if (!hit) return undefined
+  if (beijingCycleDate(hit.at) !== beijingCycleDate(now)) return undefined
+  if (now - hit.at > USAGE_HOT_TTL_MS) return undefined
+  return hit.value
+}
+
+/**
  * 读一个账号的额度，返回 magpie 的 usage 结果。
  *
  * @param credential credentialOf() 的结果
- * @param now epoch 毫秒（注入以便测试）
+ * @param options.now epoch 毫秒（注入以便测试）
+ * @param options.fast `true` = 请求热路径：只读缓存、零网络请求
  */
-export async function readUsage(credential, { now = Date.now(), fetcher = fetch } = {}) {
+export async function readUsage(credential, { now = Date.now(), fetcher = fetch, fast = false } = {}) {
+  if (fast) return hotUsage(credential, now)
+
   const key = credential.session
   const hit = cache.get(key)
   const ttl = hit?.value?.error ? USAGE_FAIL_TTL_MS : USAGE_CACHE_TTL_MS

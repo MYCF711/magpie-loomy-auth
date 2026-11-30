@@ -72,6 +72,12 @@
 
 □ 16. 身份开关实际切换服务端身份，切到哪个就显示哪个钱包
       判据：node --test tests/team-mode.test.mjs 全绿；开关置顶、使用点实时读取，切换后校验并清缓存，usage 没有 POST
+
+□ 17. 上游 429 / 5xx 分档正确，且热路径不发请求
+      判据：node --test tests/rate-limit.test.mjs 全绿 ——
+            忙 → 退避重试（仍忙 503）、没钱 → 429 + Retry-After、认不出的 429 原样透传；
+            loader 的 fetch 只调 hotUsage()（零请求）；连接层失败落 503/504 不落 502
+      出处：internals §9 · src/resilience.mjs
 ```
 
 ---

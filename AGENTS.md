@@ -72,6 +72,9 @@ curl -s "https://usemagpie.ai/api/latest?channel=stable" | grep -o '"version":"[
 
 | 21 | 团队账号卡片显示个人余额，个人钱包空时误挡企业请求 | 先读服务端 `currentTeamId`，共享池与成员每日限额独立显示；任一耗尽参与路由，团队上限不覆盖个人签到凭据。判据：`node --test tests/team-usage.test.mjs` | internals「团队身份、共享池与成员每日额度」 |
 | 22 | 个人 / 团队选择不生效，或个人模式下成员选项消失 | `team_mode` 在 `models` 缓存命中前读；按 active 成员资格显示设置，false / true 显示个人 / 团队；POST 后校验并清 usage 缓存，usage 始终只读。判据：`node --test tests/team-mode.test.mjs` | internals「在 Magpie 内实际切换身份」 |
+| 23 | **「429 限流」把整张卡所有模型一起标红，上游恢复了也不自动好** | 上游 429 必须先分类再回：`模型服务当前繁忙`/`no_provider_error` 是**模型实例忙**（插件退避重试，仍忙回 **503** `upstream_unavailable`）；`积分余额不足` 才是账号级（**429** `rate_limited` + `Retry-After` 到业务日重置）；文案认不出才原样透传。判据：`node --test tests/rate-limit.test.mjs` | `src/resilience.mjs` · internals §9 · `~/.config/magpie/limit-notices.json` 那条 `why:"rate"` |
+| 24 | **首字变慢，或日志里每次聊天前多出 1~7 个 `/points/*` 请求** | 热路径（`loader` 的 `fetch`）**只读缓存、零请求**：`hotUsage()`；完整推导（含翻流水）只属于卡片路径 `usage()`。判据：`grep -n 'hotUsage' index.mjs` 且 rate-limit 那两条「热路径…零请求」绿 | `src/usage.mjs` · internals §6/§9 |
+| 25 | **网络抖一下，用户就看到一个 502 硬失败，宿主也不换号** | 连接层失败不许落 502（502 = 上游给了明确错误体 ⇒ 不重试）：断连/拒连 → **503** `upstream_unavailable`，超时 → **504** `upstream_timeout`。判据：rate-limit 用例「fetch failed → 503」「TimeoutError → 504」 | `src/chat.mjs` 的 `networkFailure` · ERROR-CODES R8 |
 
 ---
 

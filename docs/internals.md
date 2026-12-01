@@ -6,9 +6,10 @@
 
 | 项 | 值 |
 |---|---|
-| 二进制 | `官方 Windows 客户端 0.9.39` |
+| 二进制 | 官方 Windows 客户端 `Loomy.exe` |
 | FileVersion / ProductVersion | `0.9.39` / `0.9.39.0` |
-| 主进程包 | `E:\Loomy\resources\app.asar`（231,192,778 字节） |
+| 主进程包 | `<安装目录>/resources/app.asar`（231,192,778 字节） |
+esourcespp.asar`（231,192,778 字节） |
 | asar SHA-1 | `cdf5f9ec6c046a72989a0c8a05baf743897a18b7` |
 | 与在线发布包比对 | `https://static-res.xfinfr.com/loomy/win/latest.yml` 的 `Loomy-Setup-0.9.39.exe`（sha512 `ltr1ybkss2yp/ixAc45vD+2zUu5mJozVQeyzzotvbf8TWcAIaPYLNTxGhEO5KCBqxp1REUUItVwLKYibFggWrQ==`，releaseDate `2026-10-10T02:40:08Z`）解包后的 `app.asar` —— **同一个文件** |
 | 安装目录附带资源 | `resources/{node-runtime, opencode, opencode-home-template, opencode-runtime, playwright-mcp-runtime, python-archive, local-model-runtime, loomy-bundled-node, npm, uv, wecom, larksuite-cli, dingtalk-workspace-cli}` |

@@ -35,7 +35,14 @@
 //   指向其它快照，不适合用来承诺固定版本；dated ID 明确请求 1017，而本插件把 `api.id`
 //   原样出站、不改写 `body.model`，因此静态与实时目录都只提供这一条 DeepSeek。
 //
-//   ⇒ **未固定裸名可能落到旧快照，不作为选项**：静态表只留 dated，
+//   ⚠ **2026-12-01 上游变了**：`GET /api/v1/models` 不再下发 dated
+//   `deepseek-v4-flash-1017`，只剩下裸名 `DeepSeek-V4.1-Flash`；此时再请求 dated，
+//   上游**静默回退**到 `spark-x2.6`（实测 3 次，响应 `model` 全是 spark-x2.6）。
+//   所以规则的适用条件收窄成「**两条都在**时才优先 dated」：
+//   只剩裸名时就必须把裸名摆出来 —— 留着一个已经被上游移除、只会把请求送去星火的
+//   入口，比「快照可能漂移」更糟。见 issue #25。
+//
+//   ⇒ 旧规则（两条都在时）：**未固定裸名可能落到旧快照，不作为选项**：静态表只留 dated，
 //   `liveModels` 遍历实时目录时显式跳过裸名（实时目录仍在同时下发它，不挡掉菜单里
 //   就会多出一个会漂移的选项）。`parseModels` 保持通用解析，不在此层过滤 ——
 //   历史单测直接喂裸名行，仍按原样解析。
@@ -75,7 +82,8 @@ const DEEPSEEK_DATED_ID = "deepseek-v4-flash-1017"
 const SNAPSHOT = [
   ["spark-x2.6", "Spark-X2.6 正式版", 1_048_576, 131_072, false, true],
   ["spark-x", "Spark-X2.5（限时免费）", 1_048_576, 65_536, false, true],
-  [DEEPSEEK_DATED_ID, "DeepSeek V4.1 Flash 1017", 1_048_576, 384_000, true, true],
+  // 2026-12-01：上游已移除 dated，静态表跟着换成裸名（否则未登录时列出一个已不存在的 id）
+  [DEEPSEEK_ALIAS_ID, "DeepSeek V4.1 Flash", 1_048_576, 384_000, true, true],
   ["MiniMax-M3", "MiniMax M3", 1_048_576, 512_000, true, true],
   ["Kimi-k2.6", "Kimi k2.6", 262_144, 65_536, true, true],
   ["qwen-3.8-max", "Qwen 3.8 Max", 1_000_000, 65_536, false, true],
@@ -99,6 +107,8 @@ const EFFORTS = ["none", "low", "medium", "high", "xhigh"]
 const RATE_HINT = {
   "spark-x2.6": "(x2.5)",
   "spark-x": "(x0.0)",
+  // 两条 DeepSeek 条目倍率相同（x2.0），静态表用哪个 id 就用哪个 hint
+  [DEEPSEEK_ALIAS_ID]: "(x2.0)",
   [DEEPSEEK_DATED_ID]: "(x2.0)",
   "MiniMax-M3": "(x4.0)",
   "Kimi-k2.6": "(x6.5)",
@@ -148,11 +158,14 @@ export function staticModels() {
 export async function liveModels(session, fallback, fetcher = fetch) {
   const rows = await fetchModels(session, fetcher)
   if (!rows.length) return fallback
+  // 两条 DeepSeek 条目**同时存在**时才优先 dated；只剩裸名时裸名就是唯一可用入口。
+  const hasDated = rows.some((row) => row?.id === DEEPSEEK_DATED_ID)
   const out = {}
   for (const row of rows) {
-    // 实时目录仍在同时下发裸名 `DeepSeek-V4.1-Flash`。**未固定裸名可能落到旧快照，
-    // 不作为选项** —— 只留 dated（它自己会作为一行被收进来），别让菜单里多出一个会漂移的 id。
-    if (row.id === DEEPSEEK_ALIAS_ID) continue
+    // 两条都在：dated 固定快照，裸名可能漂移，跳过裸名。
+    // 只剩裸名（2026-12-01 起的上游）：收下它，否则菜单里只剩下一个已被移除、
+    // 选中就会被上游静默回退到 spark-x2.6 的 dated id。
+    if (hasDated && row.id === DEEPSEEK_ALIAS_ID) continue
     const base = fallback[row.id]
     out[row.id] = modelShape(row, {
       api: { url: API_URL, npm: NPM },
@@ -160,7 +173,10 @@ export async function liveModels(session, fallback, fetcher = fetch) {
     })
   }
   // 目录里没有的静态条目补回（例如 `auto` 有时不下发），保证菜单稳定
-  for (const [id, shape] of Object.entries(fallback)) if (!out[id]) out[id] = shape
+  for (const [id, shape] of Object.entries(fallback)) {
+    if (hasDated && id === DEEPSEEK_ALIAS_ID) continue // 两条都在时别把裸名补回来
+    if (!out[id]) out[id] = shape
+  }
   return out
 }
 

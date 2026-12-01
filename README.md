@@ -37,13 +37,15 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy (native))
 
 目录来自 `GET /api/v1/models`（进程内缓存 10 分钟），**实时过滤**：
 
-- `deepseek-v4-flash-1017`（DeepSeek V4.1 Flash 1017，x2.0）
+- `DeepSeek-V4.1-Flash`（DeepSeek V4.1 Flash，x2.0）
 - `GLM-5.3-Flash`（x0.8）
 - `qwen3.8-flash`（x0.8）
 - `spark-x2.6`（x2.5，已不再免费）
 - `auto`（自动）
 
-裸名 `DeepSeek-V4.1-Flash` 不进目录：它不保证固定快照，选了可能落到旧版本。
+DeepSeek 只有这一条：**2026-12-01 起上游移除了带日期的 `deepseek-v4-flash-1017`**，
+只剩裸名 `DeepSeek-V4.1-Flash`。插件按「两条都在时才优先带日期那条」处理，
+所以现在展示的就是上游给的这个 id —— 再拿着旧 id 去请求，上游会 200 但把模型换成 `spark-x2.6`。
 
 ## 提示词
 

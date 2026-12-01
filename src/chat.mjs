@@ -55,8 +55,14 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   }
 
   let model = ""
+  // 含原生图片块时用途头要换成 `kb.vision`：官方客户端识图走的就是这个用途
+  //（`electron/utils/request-purpose.js` 的 `KB_VISION`），`chat.message` 那条路
+  // 上游会把图换成 text-only 占位符（issue #22）。
+  let hasImages = false
   try {
-    model = JSON.parse(bodyText)?.model ?? ""
+    const parsed = JSON.parse(bodyText)
+    model = parsed?.model ?? ""
+    hasImages = _pure.hasNativeImageBlock(parsed)
   } catch {
     // 非 JSON body：原样透传
   }
@@ -114,7 +120,10 @@ export async function chatFetch({ input, init, credential, session, usageValue }
   // X-Loomy-Request-Purpose/loomy-version 同属一条请求的协议面。
   // 只给 `/chat/completions` 加 —— 生图/embedding 不是这套契约。
   if (/\/chat\/completions\/?$/.test(target)) {
-    for (const [key, value] of Object.entries(chatTracingHeaders({ sessionId: magpieSession }))) {
+    for (const [key, value] of Object.entries(chatTracingHeaders({
+      sessionId: magpieSession,
+      ...(hasImages ? { purpose: "kb.vision" } : {}),
+    }))) {
       incoming.set(key, value)
     }
   }

@@ -177,3 +177,22 @@ body: {"model":"deepseek-v4-flash-1017","max_tokens":32000,"messages":[{"role":"
    而首字用了 19 秒。144 次实测里首字 5~52 秒不等，**即使缓存命中 99% 也一样慢** ⇒
    慢在上游排队，不在 prefill、不在我们的请求形状。
 4. 上游会回 `429 模型服务当前繁忙，请稍候`（同账号并发 2/3 实测未复现，属上游瞬时拥塞）。
+
+## 9. 2026-12-01：上游移除了 dated `deepseek-v4-flash-1017`
+
+`GET /api/v1/models` 实测（5 个账号一致）：
+
+```
+spark-x2.6 · DeepSeek-V4.1-Flash · Hy4-Flash · GLM-5.3-Flash · qwen3.8-flash
+doubao-seedream-5.5 · Hy-Image-3.5-preview · doubao-seedream-5-lite
+seedance-2-0-fast · seedance-2-0 · seedance-2-5 · auto
+```
+
+- 目录里**没有** dated 1017 了，只剩裸名 `DeepSeek-V4.1-Flash`。
+- 直接请求 `deepseek-v4-flash-1017` → HTTP 200，但响应 `model` 是 **`spark-x2.6`**（静默回退，3 次复现）；
+  请求 `DeepSeek-V4.1-Flash` → 响应就是它自己。
+
+⇒ 规则从「永远只留 dated」收窄成「**两条都在时**才优先 dated」：
+只剩裸名时把它摆出来，不再从静态表补回已经不存在、且会被回退的 dated id（issue #25）。
+静态表的 DeepSeek 行也一并换成裸名，避免未登录时列出一个已移除的 id。
+

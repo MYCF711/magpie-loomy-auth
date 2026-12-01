@@ -106,29 +106,29 @@ function catalogFetcher(rows) {
 
 // ── ① 静态兜底表（未登录 / 目录拉取失败时就是这张表）──────────────────
 
-test("静态表：收录 dated 1017，且没有裸名（否则菜单里多一个会漂移的选项）", () => {
+test("静态表：收录裸名、不收录 dated（2026-12-01 起上游已移除 dated）", () => {
   const models = staticModels()
-  assert.ok(models[DATED], `静态表缺 ${DATED}，现有：${Object.keys(models).join(", ")}`)
-  assertNoAlias(models, "静态表")
+  assert.ok(models[ALIAS], `静态表缺 ${ALIAS}，现有：${Object.keys(models).join(", ")}`)
+  assert.equal(DATED in models, false, `上游已移除 ${DATED}，静态表不该再列出它：${Object.keys(models).join(", ")}`)
 })
 
-test("静态表：dated 的出站 api.id 就是 dated —— 不许只改展示名、把裸名留在 api.id 里", () => {
-  const m = staticModels()[DATED]
-  assert.equal(m.id, DATED)
-  assert.equal(m.api.id, DATED, "api.id 才是真正发给上游的 model 字符串，必须是 dated")
+test("静态表：出站 api.id 就是裸名本身 —— 不许指向一个上游已经没有的 id", () => {
+  const m = staticModels()[ALIAS]
+  assert.equal(m.id, ALIAS)
+  assert.equal(m.api.id, ALIAS, "api.id 才是真正发给上游的 model 字符串；指向已移除的 dated 只会被静默回退")
   assert.equal(m.status, "active")
   assert.ok(String(m.api.url).includes("loomyad.xunfei.cn"), `api.url 不对：${m.api.url}`)
 })
 
-test("静态表：dated 的展示名写清 1017，倍率已从名字里剥掉（走 rate 字段）", () => {
-  const m = staticModels()[DATED]
-  assert.match(m.name, /1017/, `展示名里没有 1017，用户看不出版本：${m.name}`)
+test("静态表：展示名沿用上游（不带日期、不带倍率文本）", () => {
+  const m = staticModels()[ALIAS]
   assert.match(m.name, /deepseek/i, `展示名不对：${m.name}`)
-  assert.equal(/[（(]/.test(m.name), false, `展示名里还带着倍率文本（上游是「… 1017(x2.0)」）：${m.name}`)
+  assert.equal(/10\d\d/.test(m.name), false, `上游已不公布快照日期，展示名不该写死日期：${m.name}`)
+  assert.equal(/[（(]/.test(m.name), false, `展示名里还带着倍率文本：${m.name}`)
 })
 
-test("静态表：dated 的上下文/输出/视觉/工具/倍率是实测值，不是猜的", () => {
-  const m = staticModels()[DATED]
+test("静态表：上下文/输出/视觉/工具/倍率是实测值，不是猜的", () => {
+  const m = staticModels()[ALIAS]
   assert.equal(m.limit.context, CONTEXT, "1M 档不许被「保守填小」（路由组按组内最大值算窗口）")
   assert.equal(m.limit.output, OUTPUT)
   assert.equal(m.capabilities.reasoning, true)
@@ -193,21 +193,20 @@ test("活目录：上游只回 dated 时原样保留，且不会凭空生出裸�
 
 // ── ③ 活目录：上游只回裸名 —— 不许被 fallback「补回」 ────────────────
 
-test("活目录：上游只回裸名时，也不许靠 fallback 把裸名补回菜单", async () => {
+test("活目录：上游只剩裸名时保留裸名，且不许把已移除的 dated 补回菜单", async () => {
   const fetcher = catalogFetcher([
     ALIAS_ROW,
     upstreamRow("Kimi-k2.6", "Kimi k2.6(x6.5)", { context_length: 262_144, max_output_tokens: 65_536 }),
   ])
   const models = await liveModels("S-offline-alias-only", staticModels(), fetcher)
 
-  // 核心判据：上游给的是裸名，过滤掉之后**不能**从静态兜底里又冒出来
-  assertNoAlias(models, "活目录（上游只回裸名 + fallback 补条目）")
+  // 核心判据（issue #25）：上游给裸名就必须收下它
+  assert.ok(models[ALIAS], `裸名被漏掉了：${Object.keys(models).join(", ")}`)
+  assert.equal(models[ALIAS].api.id, ALIAS)
+  assert.equal(models[ALIAS].limit.context, CONTEXT)
 
-  // 补回静态条目的既有契约仍在：dated 应该被补进来（保证菜单稳定）
-  assert.ok(models[DATED], `dated 应作为静态兜底被补回：${Object.keys(models).join(", ")}`)
-  assert.equal(models[DATED].api.id, DATED)
-  assert.equal(models[DATED].limit.context, CONTEXT)
+  // 反向判据：上游已经没有 dated，就不许从静态兜底里把它补回来
+  assert.equal(DATED in models, false, `dated 已被上游移除，不该被补回：${Object.keys(models).join(", ")}`)
 
-  // 上游这一轮给的其它条目照常保留
   assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
 })

@@ -104,6 +104,36 @@ test("两种纯网络登录方式都在（不再读本机客户端），且 auth
   }
 })
 
+test("粘贴有效 session 通过 OAuth 回调完成登录", async (t) => {
+  const fetcher = stubFetch([
+    ["/api/v1/models", () => json({ data: [{ id: "auto", type: "chat" }] })],
+    ["/api/v1/points/first-login", () => json({ code: "000000", data: { dailyQuota: 5000 } })],
+  ])
+  t.mock.method(globalThis, "fetch", fetcher)
+
+  const plugin = await LoomyAuthPlugin({ client: {} })
+  const paste = plugin.auth.methods.find((method) => method.prompts?.some((prompt) => prompt.key === "session"))
+  assert.equal(paste?.type, "oauth")
+
+  const session = "fixture-loomy-session"
+  const flow = await paste.authorize({ session: ` ${session} `, note: "测试账号" })
+  assert.equal(flow.method, "auto")
+  assert.equal(flow.url, "")
+  assert.equal(typeof flow.callback, "function")
+  assert.equal(fetcher.calls.length, 0)
+
+  const result = await flow.callback()
+  assert.equal(result.type, "success")
+  assert.equal(result.access, session)
+  assert.equal(result.refresh, "")
+  assert.equal(result.accountId, "测试账号")
+  assert.equal(result.dailyQuota, 5000)
+  assert.deepEqual(fetcher.calls.map(({ method, url }) => `${method} ${new URL(url).pathname}`), [
+    "GET /api/v1/models",
+    "POST /api/v1/points/first-login",
+  ])
+})
+
 // ── ③ config() ─────────────────────────────────────────────────────
 
 test("config() 未登录也声明了模型（否则卡片显示 0 models）", async () => {

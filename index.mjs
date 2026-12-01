@@ -311,20 +311,27 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           authorize: async (inputs) => {
             const session = String(inputs?.session ?? "").trim()
             if (!session) return { type: "failed", error: "请粘贴 session" }
-            try {
-              await liveModels(session, {})
-            } catch {
-              return { type: "failed", error: "session 无效或已过期（拉取模型目录失败）" }
-            }
             const note = String(inputs?.note ?? "").trim()
-            const patch = await settleNewAccount(session)
             return {
-              type: "success",
-              access: session,
-              refresh: "",
-              expires: Date.now() + SESSION_TTL_MS,
-              accountId: note || `Loomy ${session.slice(-6)}`,
-              ...patch,
+              url: "",
+              method: "auto",
+              instructions: "正在验证登录态",
+              callback: async () => {
+                try {
+                  await liveModels(session, {})
+                } catch {
+                  return { type: "failed", error: "session 无效或已过期（拉取模型目录失败）" }
+                }
+                const patch = await settleNewAccount(session)
+                return {
+                  type: "success",
+                  access: session,
+                  refresh: "",
+                  expires: Date.now() + SESSION_TTL_MS,
+                  accountId: note || `Loomy ${session.slice(-6)}`,
+                  ...patch,
+                }
+              },
             }
           },
         },

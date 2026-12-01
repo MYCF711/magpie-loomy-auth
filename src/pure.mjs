@@ -69,6 +69,7 @@ export const _pure = {
   modelShape,
 
   prefersTagFormat,
+  hasNativeImageBlock,
   rewriteImagesToTags,
 
   buildEscapedPath,
@@ -500,6 +501,30 @@ function modelShape(m, base = {}) {
  * ⚠ 判据对大小写不敏感，并忽略 `group/` 这类前缀（`group/qwen-3.8-max` 算命中）。
  * ⚠ GLM / mimo 实测接受 `image_url`，**不在**清单里（保留原生视觉）。
  */
+/**
+ * 请求体里有没有**原生图片块**（`image_url` / `input_image`）。
+ *
+ * 判据只认这两种 OpenAI 兼容形态；`<image_base64>` 标记文本不算 —— 那已经是被改写过的。
+ * 用途：含图时把 `X-Loomy-Request-Purpose` 从 `chat.message` 换成 `kb.vision`
+ * （官方 `electron/utils/request-purpose.js` 的 `KB_VISION: 'kb.vision'`，
+ *   `image-generation-service.js` 识图走的正是它）。
+ */
+function hasNativeImageBlock(payload) {
+  const messages = payload?.messages
+  const input = payload?.input
+  const scan = (list) => (Array.isArray(list) ? list : []).some((item) => {
+    const content = item?.content
+    if (!Array.isArray(content)) return false
+    return content.some((block) => {
+      const type = String(block?.type ?? "")
+      if (type === "image_url" || type === "input_image") return true
+      // 少数封装会把图片挂在 image_url 的字符串上
+      return typeof block?.image_url === "string" && block.image_url.length > 0
+    })
+  })
+  return scan(messages) || scan(input)
+}
+
 function prefersTagFormat(modelId) {
   const id = String(modelId ?? "").trim().toLowerCase()
   if (!id) return false

@@ -223,3 +223,53 @@ seedance-2-0-fast · seedance-2-0 · seedance-2-5 · auto
 3. dated 判定改成**清单**（`DEEPSEEK_DATED_IDS`），不再死认单一历史 id ——
    否则上游换一次 id，插件就会把新的固定版入口藏起来。
 
+## 11. 2026-12-04：签到加了人机验证（极验 GT4）
+
+官方 2.0.0 给**所有发积分的动作**加了风控验证。代码位置：
+
+- `src/adapters/protection/reward-protection.js` —— 验证流程与文案
+- `src/adapters/protection/protocol.js` —— 极验材料校验
+- `src/adapters/points/points-client.js:40` —— `verifyReward()`
+
+### 协议
+
+```
+① POST points/first-login（或 daily-check-in / activation / redeem / onboarding/complete）
+   → 200 {rewardProtection:{rewardGranted, rewardVerification:{verificationId, captchaId, expiresAt}}}
+   或 FREE_REWARD_VERIFICATION_REQUIRED
+
+② 前台打开验证窗口，加载 captchaId 的极验挑战
+   → lot_number / captcha_output / pass_token / gen_time（GT4 validate() 四元组）
+
+③ POST points/reward-verification/verify {verificationId + 四元组}
+
+④ 通过后把 verificationId 放进 `X-Loomy-Reward-Verification` 头，重发 ①
+```
+
+触发面：`first-login` / `daily-check-in` / `activation` / `redemption-codes/redeem` /
+`onboarding/tasks/complete` —— **五个发积分的端点都可能要求验证**。
+
+### 为什么插件不绕过
+
+`pass_token` 是极验服务端私钥签的，`captcha_output` 含交互轨迹，`verificationId` 一次性且绑定
+`expiresAt`。伪造不了；能走通的只有打码平台/人工/自训模型，属于把「证明你是人」外包出去。
+**收益（每天几分）远小于风险（账号可能被判定自动化）**，而这 5 个账号是插件唯一的凭据来源。
+
+### 实际发生率：很低
+
+2026-12-04 实测 4 个账号全部 `alreadyProcessed:true`，**都没有触发验证**。
+验证是风控触发而非每次必现；客户端因为持有前台 verifyWindow，更容易碰上。
+
+### 插件改法（本次）
+
+以前上游要求验证时，响应里既没有 `dailyQuota` 也没有 `alreadyProcessed`，
+`claimDailyQuota` 会把它当普通响应吃掉 → `ok:true` 但什么都没发 → **静默失败**。
+
+现在：
+
+- `claimDailyQuota` 识别 `rewardProtection.rewardVerification` / `rewardVerification` /
+  `FREE_REWARD_VERIFICATION_REQUIRED`（含错误码形态），返回 `needsVerification: true`；
+- `checkinOutcome` 把它映射成契约六值里的 **`captcha`**，文案指向「去客户端完成一次签到」。
+
+判据：`node --test tests/checkin.test.mjs`。
+

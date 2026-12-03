@@ -298,3 +298,33 @@ test("被用过一次的码可以继续邀请下一个人（每条链 1000 个�
   const used = { code: "E4DPT6", usedCount: 1, maxUses: 1000, status: "active" }
   assert.equal(pickInviteCode([used], "MYCODE").code, "E4DPT6")
 })
+
+// ── 人机验证（2026-12-04 起上游新增）─────────────────────────────
+
+test("上游要求人机验证时，签到 outcome 必须是 captcha，不能假装成功", () => {
+  const r = pure.checkinOutcome({ ok: true, needsVerification: true })
+  assert.equal(r.outcome, "captcha", "契约里 captcha 是合法值；报 done/claimed 会让用户以为签上了")
+  assert.match(r.message, /客户端/, "message 要告诉用户去哪里完成验证")
+})
+
+test("captcha 不吞掉真实余额（有的话仍可展示）", () => {
+  const r = pure.checkinOutcome({ ok: true, needsVerification: true, dailyBalance: 4983, dailyQuota: 5000 })
+  assert.equal(r.outcome, "captcha")
+})
+
+test("验证要求优先于 alreadyProcessed（两字段同时出现时也不能报 done）", () => {
+  // 上游可能回 200 + alreadyProcessed:false + rewardVerification
+  const r = pure.checkinOutcome({ ok: true, needsVerification: true, alreadyProcessed: false })
+  assert.equal(r.outcome, "captcha")
+})
+
+test("没有验证要求时行为不变（回归）", () => {
+  assert.equal(pure.checkinOutcome({ ok: true, alreadyProcessed: true, dailyQuota: 5000, dailyBalance: 4950 }).outcome, "done")
+  assert.equal(pure.checkinOutcome({ ok: true, alreadyProcessed: false, dailyQuota: 5000, dailyConsumed: 0 }).outcome, "claimed")
+  assert.equal(pure.checkinOutcome({ ok: false, message: "x" }).outcome, "failed")
+})
+
+test("captcha 在契约六值里（不许自造新值）", () => {
+  const r = pure.checkinOutcome({ ok: true, needsVerification: true })
+  assert.ok(LEGAL.includes(r.outcome), `${r.outcome} 不在契约词表里`)
+})

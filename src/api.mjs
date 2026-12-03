@@ -270,6 +270,29 @@ export async function claimDailyQuota(session, options = {}) {
   if (body.inviteCode && deviceId) body.deviceId = String(deviceId)
   try {
     const data = await tokenRequest("POST", "/api/v1/points/first-login", session, body, "每日签到", fetcher)
+    // ⚠ 2026-12-04 起上游可能回「要求人机验证」而不是直接发额度。
+    //   官方 2.0.0 的形状（`src/adapters/protection/reward-protection.js`）：
+    //     { rewardProtection: { rewardGranted, rewardVerification: { verificationId, captchaId, expiresAt } } }
+    //   也可能是 HTTP 200 + 同名字段，或 FREE_REWARD_VERIFICATION_REQUIRED 错误码。
+    //
+    //   以前这里会把它当成普通响应吃掉 —— `alreadyProcessed` 为假、`dailyQuota` 缺失，
+    //   于是返回 ok:true 却什么都没发，用户以为签到了其实没有（静默失败）。
+    //   现在如实上报，交给 `checkinOutcome` 映射成契约里的 `captcha`。
+    const verification =
+      data?.rewardProtection?.rewardVerification ??
+      data?.rewardVerification ??
+      (data?.code === "FREE_REWARD_VERIFICATION_REQUIRED" ? data : undefined)
+    if (verification) {
+      // 不伪造、不代答：只把「需要人完成验证」这件事说清楚。
+      return {
+        ok: true,
+        needsVerification: true,
+        alreadyProcessed: data?.alreadyProcessed === true,
+        dailyQuota: readNum(data?.dailyQuota),
+        dailyBalance: readNum(data?.dailyBalance),
+        dailyCycleDate: typeof data?.dailyCycleDate === "string" ? data.dailyCycleDate.trim() : undefined,
+      }
+    }
     return {
       ok: true,
       alreadyProcessed: data?.alreadyProcessed === true,
@@ -279,6 +302,11 @@ export async function claimDailyQuota(session, options = {}) {
       dailyCycleDate: typeof data?.dailyCycleDate === "string" ? data.dailyCycleDate.trim() : undefined,
     }
   } catch (error) {
+    // 有的实现把验证要求做成错误码而不是 200 响应体
+    const code = String(error?.code ?? error?.body?.code ?? "")
+    if (code === "FREE_REWARD_VERIFICATION_REQUIRED") {
+      return { ok: true, needsVerification: true, alreadyProcessed: false }
+    }
     return { ok: false, message: String(error?.message ?? error).slice(0, 300) }
   }
 }

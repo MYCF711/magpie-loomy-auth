@@ -3,6 +3,15 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.1.39 — 2026-12-04
+
+- **签到不再静默失败**：上游 2026-12-04 起对发积分的端点加了极验人机验证
+  （`rewardProtection.rewardVerification` / `FREE_REWARD_VERIFICATION_REQUIRED`）。
+  以前插件会把它当普通响应吃掉，返回「已刷新」但实际没发额度；现在识别出来并
+  映射成契约里的 `captcha`，提示到官方客户端完成一次签到。
+- 不绕过验证：`pass_token` 是极验私钥签的、`verificationId` 一次性，
+  伪造不了；能做到的只有打码平台/人工，收益（每天几分）不抵账号风险。
+
 ## 0.1.38 — 2026-12-03
 
 跟随 Loomy 2.0.0（2026-12-03 发布）的目录变化：

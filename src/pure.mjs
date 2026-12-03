@@ -714,6 +714,19 @@ function checkinOutcome(raw) {
   if (raw?.ok === false) {
     return { outcome: "failed", message: raw.message || "每日额度刷新失败" }
   }
+  // 上游要求人机验证（2026-12-04 起）。
+  //
+  // 这是**唯一诚实**的处理：插件不伪造极验材料、不代答验证，
+  // 只把「需要你去客户端点一下」说清楚。以前这种情况会落到下面的分支，
+  // 因为 dailyQuota 缺失而返回「今日额度已刷新」之类的说法，属于静默失败。
+  //
+  // `captcha` 是契约六值之一，宿主会把它渲染成「需要人机验证」，不是「失败」。
+  if (raw?.needsVerification === true) {
+    return {
+      outcome: "captcha",
+      message: "需要人机验证：请到 Loomy 官方客户端完成一次签到，之后插件会恢复正常",
+    }
+  }
   if (raw?.alreadyProcessed === true) {
     const quota = num(raw?.dailyQuota, undefined)
     const balance = num(raw?.dailyBalance, undefined)

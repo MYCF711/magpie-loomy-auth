@@ -141,7 +141,15 @@ test("config() 未登录也声明了模型（否则卡片显示 0 models）", as
   const cfg = {}
   await plugin.config(cfg)
   const models = cfg.provider?.loomy?.models
-  assert.ok(models && Object.keys(models).length >= 10, `模型太少：${Object.keys(models ?? {}).length}`)
+  // 数量降到 6 是**故意的**（2026-12-03）：上游 2.0.0 删了 5 个模型、把 3 个视频模型
+  // 标成了 chat。静态表只放上游确认还在的，宁少不多 —— 多放一个已下架的，
+  // 用户选中后请求 200 但模型会被静默换掉。
+  const ids = Object.keys(models ?? {})
+  assert.deepEqual(
+    ids.sort(),
+    ["GLM-5.3-Flash", "Hy4-Flash", "auto", "deepseek-v4.1-flash-1017", "qwen3.8-flash", "spark-x2.6"],
+    `静态表条目不对：${ids.join(", ")}`,
+  )
   // 静态表里不许出现 image 型条目
   assert.equal("Hy-Image-3.5-preview" in models, false)
   assert.equal("doubao-seedream-5-lite" in models, false)
@@ -149,10 +157,10 @@ test("config() 未登录也声明了模型（否则卡片显示 0 models）", as
 
 test("静态表里的上下文是实测值，不是占位（1M 档不许被「保守填小」）", async () => {
   const models = staticModels()
-  // 2026-12-01：上游已移除 dated，只剩裸名 `DeepSeek-V4.1-Flash`（见 issue #25）
-  assert.equal(models["DeepSeek-V4.1-Flash"].limit.context, 1_048_576)
-  assert.equal(models["DeepSeek-V4.1-Flash"].limit.output, 384_000)
-  assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
+  // 2026-12-03：上游 2.0.0 又下发了 dated，id 换成 v4.1
+  assert.equal(models["deepseek-v4.1-flash-1017"].limit.context, 1_048_576)
+  assert.equal(models["deepseek-v4.1-flash-1017"].limit.output, 384_000)
+  assert.equal(models["Hy4-Flash"].limit.context, 1_000_000)
   assert.ok(models.auto, "auto 也要在（上游有时不下发它）")
 })
 

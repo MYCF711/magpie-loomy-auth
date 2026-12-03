@@ -394,10 +394,18 @@ function isFreeModel(displayName, rate) {
 }
 
 /**
- * 解析 `GET /api/v1/models`（实测 13 条 chat 模型）。
+ * 解析 `GET /api/v1/models`。
  *
- * ⚠ 只保留 `type === "chat"`：上游还下发 image 型条目，列出来就是
- *   让用户选中一个必然失败的「模型」。
+ * ⚠ 两道过滤都得有，判据不同：
+ *
+ *   1. `type === "chat"` —— 上游还下发 image 型条目（doubao-seedream / Hy-Image）。
+ *   2. **`output_modalities` 必须含 `text`** —— 2026-12-03 的 2.0.0 上游把三条
+ *      `seedance-*`（视频生成）**标成了 `type: "chat"`**，但它们的
+ *      `output_modalities` 只有 `["video"]`。实测这三条请求一律
+ *      `404 该模型暂未开放，请切换其他模型` —— 只看 `type` 会把它们放进对话目录，
+ *      用户选中就必然失败。
+ *
+ *   ⇒ `type` 是上游自己标错过的字段，`output_modalities` 才是「它到底吐什么」。
  */
 function parseModels(payload) {
   const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : []
@@ -406,6 +414,9 @@ function parseModels(payload) {
     const id = typeof row?.id === "string" ? row.id.trim() : ""
     if (!id) continue
     if (typeof row?.type === "string" && row.type !== "chat") continue
+    // 输出模态明确不含 text ⇒ 不是对话模型（视频/图片生成），不进对话目录
+    const outputs = row?.capabilities?.output_modalities
+    if (Array.isArray(outputs) && outputs.length > 0 && !outputs.some((m) => String(m).toLowerCase() === "text")) continue
 
     const caps = row?.capabilities && typeof row.capabilities === "object" ? row.capabilities : undefined
     const [name, rate] = splitRateSuffix(typeof row?.name === "string" && row.name.trim() ? row.name : id)

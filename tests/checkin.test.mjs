@@ -178,10 +178,10 @@ test("parseModels 把 free 从上游展示名解析出来", () => {
 test("静态表里的免费标记必须跟上游一致（2026-11-20 起 Spark-X2.6 已收费）", () => {
   const m = staticModels()
   // spark-x 仍是 x0.0；Spark-X2.6 从 x0.0 变成 x2.5，不再是免费
-  assert.equal(m["spark-x"].free, true)
+  assert.equal(m["qwen3.8-flash"].free, false)
   assert.equal(m["spark-x2.6"].free, false, "Spark-X2.6 已改 x2.5，标成免费会让 Free-first 路由白烧积分")
   assert.equal(m.auto.free, false)
-  for (const id of ["DeepSeek-V4.1-Flash", "MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "GLM-5.3-Flash", "qwen3.8-flash", "mimo-v2.5"]) {
+  for (const id of ["deepseek-v4.1-flash-1017", "Hy4-Flash", "GLM-5.3-Flash", "qwen3.8-flash"]) {
     assert.equal(m[id].free, false, `${id} 不该是 free`)
   }
 })

@@ -1,7 +1,12 @@
 // Loomy · 固定 DeepSeek 1017 的离线回归测试
 //
-// 背景（2026-11-15 上游目录实测）：`GET /api/v1/models` **同时**下发两条
-// DeepSeek chat 条目，它们是两个不同的上游 id，不是同一个模型的两个写法：
+// 背景（2026-12-03 上游 2.0.0 目录实测）：`GET /api/v1/models` 又**同时**下发了
+// 两条 DeepSeek 条目，但 dated 那条的 id 换了（v4 → v4.1）：
+//
+//   DeepSeek-V4.1-Flash        「DeepSeek V4.1 Flash」      未固定裸名
+//   deepseek-v4.1-flash-1017   「DeepSeek V4.1 Flash 1017」 dated（2.0.0 起）
+//
+// 历史（2026-11-15，同一端点，旧 id）：
 //
 //   DeepSeek-V4.1-Flash      「DeepSeek V4.1 Flash(x2.0)」       created 2026-09-14  未固定裸名
 //   deepseek-v4-flash-1017   「DeepSeek V4.1 Flash 1017(x2.0)」  created 2026-10-20  dated 1017
@@ -25,7 +30,7 @@ import { _internal } from "../index.mjs"
 const { staticModels, liveModels } = _internal
 
 /** 上游的固定日期 id —— 它自己就是出站 `model` 字符串，写死在名字里的快照。 */
-const DATED = "deepseek-v4-flash-1017"
+const DATED = "deepseek-v4.1-flash-1017"
 /** 上游的未固定裸名 —— **不作为选项**（同一 id 可能落到旧快照）。 */
 const ALIAS = "DeepSeek-V4.1-Flash"
 
@@ -106,29 +111,29 @@ function catalogFetcher(rows) {
 
 // ── ① 静态兜底表（未登录 / 目录拉取失败时就是这张表）──────────────────
 
-test("静态表：收录裸名、不收录 dated（2026-12-01 起上游已移除 dated）", () => {
+test("静态表：收录 dated，不收录裸名（dated 才是能承诺固定版本的入口）", () => {
   const models = staticModels()
-  assert.ok(models[ALIAS], `静态表缺 ${ALIAS}，现有：${Object.keys(models).join(", ")}`)
-  assert.equal(DATED in models, false, `上游已移除 ${DATED}，静态表不该再列出它：${Object.keys(models).join(", ")}`)
+  assert.ok(models[DATED], `静态表缺 ${DATED}，现有：${Object.keys(models).join(", ")}`)
+  assert.equal(ALIAS in models, false, `静态表不该收录裸名 ${ALIAS}：${Object.keys(models).join(", ")}`)
 })
 
-test("静态表：出站 api.id 就是裸名本身 —— 不许指向一个上游已经没有的 id", () => {
-  const m = staticModels()[ALIAS]
-  assert.equal(m.id, ALIAS)
-  assert.equal(m.api.id, ALIAS, "api.id 才是真正发给上游的 model 字符串；指向已移除的 dated 只会被静默回退")
+test("静态表：出站 api.id 就是当前 dated —— 不许指向历史 id", () => {
+  const m = staticModels()[DATED]
+  assert.equal(m.id, DATED)
+  assert.equal(m.api.id, DATED, "api.id 才是真正发给上游的 model 字符串，必须是当前 dated")
   assert.equal(m.status, "active")
   assert.ok(String(m.api.url).includes("loomyad.xunfei.cn"), `api.url 不对：${m.api.url}`)
 })
 
-test("静态表：展示名沿用上游（不带日期、不带倍率文本）", () => {
-  const m = staticModels()[ALIAS]
+test("静态表：展示名写清快照、不带倍率文本", () => {
+  const m = staticModels()[DATED]
   assert.match(m.name, /deepseek/i, `展示名不对：${m.name}`)
-  assert.equal(/10\d\d/.test(m.name), false, `上游已不公布快照日期，展示名不该写死日期：${m.name}`)
+  assert.match(m.name, /1017/, `展示名要能看出是 1017 快照：${m.name}`)
   assert.equal(/[（(]/.test(m.name), false, `展示名里还带着倍率文本：${m.name}`)
 })
 
 test("静态表：上下文/输出/视觉/工具/倍率是实测值，不是猜的", () => {
-  const m = staticModels()[ALIAS]
+  const m = staticModels()[DATED]
   assert.equal(m.limit.context, CONTEXT, "1M 档不许被「保守填小」（路由组按组内最大值算窗口）")
   assert.equal(m.limit.output, OUTPUT)
   assert.equal(m.capabilities.reasoning, true)
@@ -142,12 +147,22 @@ test("静态表：上下文/输出/视觉/工具/倍率是实测值，不是猜�
   }
 })
 
-test("静态表：改 DeepSeek 不许顺手动别的条目（回归护栏）", () => {
+test("静态表：已下架条目一条都不许留（回归护栏）", () => {
   const models = staticModels()
-  const others = ["spark-x2.6", "spark-x", "MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "GLM-5.3-Flash", "qwen3.8-flash", "mimo-v2.5", "auto"]
-  for (const id of others) assert.ok(models[id], `静态表少了 ${id}`)
-  assert.ok(Object.keys(models).length >= 10, `模型太少：${Object.keys(models).length}`)
-  assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
+  // 上游 2.0.0 目录里没有它们；请求仍 200，但模型会被静默换成 spark-x2.6
+  const removed = ["MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "mimo-v2.5", "spark-x"]
+  for (const id of removed) {
+    assert.equal(id in models, false, `${id} 已被上游下架，静态表不该再列出（选中会被静默换成 spark-x2.6）`)
+  }
+  // 视频条目：上游把 type 标成 chat，但输出模态只有 video，实测一律 404
+  for (const id of ["seedance-2-0-fast", "seedance-2-0", "seedance-2-5"]) {
+    assert.equal(id in models, false, `${id} 是视频模型，不该进对话目录`)
+  }
+  // 仍然在的条目一条不能少
+  for (const id of ["spark-x2.6", "Hy4-Flash", "GLM-5.3-Flash", "qwen3.8-flash", "auto"]) {
+    assert.ok(models[id], `静态表少了 ${id}`)
+  }
+  assert.equal(models["Hy4-Flash"].limit.context, 1_000_000)
   assert.equal(models["spark-x2.6"].free, false, "2026-11-20 起 Spark-X2.6 是 x2.5 收费（上游默认模型），标免费会让 Free-first 白烧积分")
   assert.equal("Hy-Image-3.5-preview" in models, false, "image 型条目不许进对话目录")
 })
@@ -209,4 +224,64 @@ test("活目录：上游只剩裸名时保留裸名，且不许把已移除的 d
   assert.equal(DATED in models, false, `dated 已被上游移除，不该被补回：${Object.keys(models).join(", ")}`)
 
   assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
+})
+
+// ── ④ 2026-12-03 上游 2.0.0 的两个新坑 ────────────────────────────────
+
+/** 上游把视频模型标成 type:"chat"，但输出模态只有 video。 */
+const VIDEO_ROW = upstreamRow("seedance-2-5", "Seedance 2.5", {
+  context_length: undefined,
+  max_output_tokens: undefined,
+  reasoning_efforts: undefined,
+  capabilities: {
+    reasoning: false,
+    vision: true,
+    function_calling: false,
+    streaming: false,
+    system_message: true,
+    input_modalities: ["text", "image", "video", "audio"],
+    output_modalities: ["video"],
+  },
+})
+
+test("活目录：输出模态只有 video 的条目不许进对话目录（哪怕 type 写着 chat）", async () => {
+  const fetcher = catalogFetcher([
+    DATED_ROW,
+    VIDEO_ROW,
+    upstreamRow("GLM-5.3-Flash", "GLM 5.3 Flash", { context_length: 1_048_576, max_output_tokens: 131_072 }),
+  ])
+  const models = await liveModels("S-offline-video", staticModels(), fetcher)
+
+  // 判据：上游把 seedance 的 type 标成 chat，但这三条实测一律 404「该模型暂未开放」
+  assert.equal("seedance-2-5" in models, false, `视频模型混进对话目录：${Object.keys(models).join(", ")}`)
+  // 正常的对话模型不受影响
+  assert.ok(models["GLM-5.3-Flash"] || models[DATED], `正常模型被误杀：${Object.keys(models).join(", ")}`)
+})
+
+test("活目录：静态表里已下架的模型不许被补回菜单（否则选中会被静默换模型）", async () => {
+  const fetcher = catalogFetcher([
+    DATED_ROW,
+    upstreamRow("GLM-5.3-Flash", "GLM 5.3 Flash", { context_length: 1_048_576, max_output_tokens: 131_072 }),
+  ])
+  const models = await liveModels("S-offline-removed", staticModels(), fetcher)
+
+  // 上游这一轮只给了两条，静态表里其它条目（Hy4-Flash / qwen3.8-flash / spark-x2.6）
+  // **不许**补回来：它们的请求会 200，但 served_model 被换成 spark-x2.6。
+  for (const id of ["Hy4-Flash", "qwen3.8-flash", "spark-x2.6"]) {
+    assert.equal(id in models, false, `${id} 上游这轮没下发，不该靠静态表补回菜单`)
+  }
+  // auto 是唯一例外：语义别名，补回它没有「选了 A 得到 B」的风险
+  assert.ok(models.auto, "auto 必须补回（上游偶发不下发）")
+})
+
+test("活目录：上游换 dated id 后仍能认出带日期的入口", async () => {
+  // 历史 id（v4）已经不存在，新的是 v4.1 —— 不许因为死认旧 id 就误判成「只有裸名」
+  const fetcher = catalogFetcher([
+    ALIAS_ROW,
+    DATED_ROW, // v4.1
+    upstreamRow("GLM-5.3-Flash", "GLM 5.3 Flash", { context_length: 1_048_576, max_output_tokens: 131_072 }),
+  ])
+  const models = await liveModels("S-offline-newdated", staticModels(), fetcher)
+  assert.ok(models[DATED], `换 id 后 dated 入口被漏掉：${Object.keys(models).join(", ")}`)
+  assertNoAlias(models, "两条都在时的活目录")
 })

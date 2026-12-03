@@ -3,6 +3,20 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.1.38 — 2026-12-03
+
+跟随 Loomy 2.0.0（2026-12-03 发布）的目录变化：
+
+- **视频模型不再混进对话目录**：上游把 `seedance-*` 的 `type` 标成了 `chat`，但输出模态只有
+  `["video"]`，实测一律 `404 该模型暂未开放`。改为按 `capabilities.output_modalities` 判断
+  （`type` 是上游自己标错过的字段）。
+- **已下架模型不再被补回菜单**：上游删掉 MiniMax-M3 / Kimi-k2.6 / qwen-3.8-max / mimo-v2.5 /
+  spark-x 时不报错 —— 请求这些 id 仍 200，但 `model` 被静默换成 `spark-x2.6`。活目录拉成功时
+  只补 `auto` 一条，其余以上游当轮下发为准。
+- **dated 判定改成清单**：上游把 DeepSeek 的 dated id 从 `deepseek-v4-flash-1017` 换成了
+  `deepseek-v4.1-flash-1017`，死认旧 id 会误判成「只有裸名」而藏掉固定版入口。
+- 静态兜底表按当前上游实况重写（新增 `Hy4-Flash`，移除 5 个已下架模型与 3 个视频模型）。
+
 ## 0.1.37 — 2026-12-01
 
 - 粘贴 session 的登录补上 OAuth 回调（宿主不再报 `sign-in gave nothing to finish it with`）—— 感谢 @zqr10159 的 #23。

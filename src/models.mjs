@@ -73,23 +73,43 @@ const API_URL = `${INTEGRATION_BASE}/api/v1`
 const DEEPSEEK_ALIAS_ID = "DeepSeek-V4.1-Flash"
 
 /**
- * 要固定给用户的 DeepSeek 选项：上游的 dated id，快照写在名字里。
- * 除 id/展示名外与裸名条目完全一致（1M 上下文 / 384,000 输出 / 视觉 / 工具 / x2.0）。
+ * 上游 DeepSeek 的**带日期快照 id**。快照写在名字里，是唯一能承诺「固定版本」的形态。
+ *
+ * ⚠ 这个 id **换过**，所以做成清单而不是单值：
+ *   - 2026-10-20 起：`deepseek-v4-flash-1017`   （v4）
+ *   - 2026-12-03 起：`deepseek-v4.1-flash-1017` （v4.1，随 2.0.0 一起换的）
+ * 判断「上游有没有 dated 可选」要认整张清单，不能死认某一个历史 id ——
+ * 否则上游换一次 id，插件就会误判成「只有裸名」，把新的固定版入口藏起来。
  */
-const DEEPSEEK_DATED_ID = "deepseek-v4-flash-1017"
+const DEEPSEEK_DATED_IDS = ["deepseek-v4.1-flash-1017", "deepseek-v4-flash-1017"]
+
+/** 当前优先承诺的那一条（清单里最新的）。 */
+const DEEPSEEK_DATED_ID = DEEPSEEK_DATED_IDS[0]
+
+/** 这个 id 是不是带日期的 DeepSeek 快照。 */
+function isDatedDeepSeek(id) {
+  const value = String(id ?? "").trim().toLowerCase()
+  return value !== "" && DEEPSEEK_DATED_IDS.some((x) => x.toLowerCase() === value)
+}
 
 /** 实测快照：[id, 展示名, context, output, 有无视觉, 有无工具]，efforts 统一为上游那 5 档 */
+/**
+ * 静态兜底表 —— **只放上游确认还在的条目**（2026-12-03 目录实测）。
+ *
+ * ⚠ 这里少放一条的代价 = 未登录时菜单少一项；多放一条已下架的代价 =
+ *   用户选中后请求 200 但模型被静默换掉。所以宁可少放。
+ *
+ * 已移除（上游 2.0.0 目录里没有，请求仍 200 但会被换成 spark-x2.6）：
+ *   MiniMax-M3 · Kimi-k2.6 · qwen-3.8-max · mimo-v2.5 · spark-x
+ * 没放视频条目（seedance-*）：上游把它们的 `type` 标成 chat，但输出模态只有 video，
+ *   实测一律 404「该模型暂未开放」。
+ */
 const SNAPSHOT = [
-  ["spark-x2.6", "Spark-X2.6 正式版", 1_048_576, 131_072, false, true],
-  ["spark-x", "Spark-X2.5（限时免费）", 1_048_576, 65_536, false, true],
-  // 2026-12-01：上游已移除 dated，静态表跟着换成裸名（否则未登录时列出一个已不存在的 id）
-  [DEEPSEEK_ALIAS_ID, "DeepSeek V4.1 Flash", 1_048_576, 384_000, true, true],
-  ["MiniMax-M3", "MiniMax M3", 1_048_576, 512_000, true, true],
-  ["Kimi-k2.6", "Kimi k2.6", 262_144, 65_536, true, true],
-  ["qwen-3.8-max", "Qwen 3.8 Max", 1_000_000, 65_536, false, true],
+  ["spark-x2.6", "Spark X2.6", 1_048_576, 131_072, false, true],
+  [DEEPSEEK_DATED_ID, "DeepSeek V4.1 Flash 1017", 1_048_576, 384_000, true, true],
+  ["Hy4-Flash", "Hy4 Flash", 1_000_000, 64_000, true, true],
   ["GLM-5.3-Flash", "GLM 5.3 Flash", 1_048_576, 131_072, true, true],
   ["qwen3.8-flash", "qwen 3.8 flash", 1_000_000, 131_072, true, true],
-  ["mimo-v2.5", "MiMo V2.5", 1_048_576, 131_072, true, true],
 ]
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh"]
@@ -106,16 +126,9 @@ const EFFORTS = ["none", "low", "medium", "high", "xhigh"]
  */
 const RATE_HINT = {
   "spark-x2.6": "(x2.5)",
-  "spark-x": "(x0.0)",
-  // 两条 DeepSeek 条目倍率相同（x2.0），静态表用哪个 id 就用哪个 hint
-  [DEEPSEEK_ALIAS_ID]: "(x2.0)",
   [DEEPSEEK_DATED_ID]: "(x2.0)",
-  "MiniMax-M3": "(x4.0)",
-  "Kimi-k2.6": "(x6.5)",
-  "qwen-3.8-max": "(x12.0)",
   "GLM-5.3-Flash": "(x0.8)",
   "qwen3.8-flash": "(x0.8)",
-  "mimo-v2.5": "(x3.3)",
 }
 
 /** 静态兜底表：未登录 / 目录拉取失败时用。**必须有内容**，否则卡片显示 "0 models"。 */
@@ -159,7 +172,10 @@ export async function liveModels(session, fallback, fetcher = fetch) {
   const rows = await fetchModels(session, fetcher)
   if (!rows.length) return fallback
   // 两条 DeepSeek 条目**同时存在**时才优先 dated；只剩裸名时裸名就是唯一可用入口。
-  const hasDated = rows.some((row) => row?.id === DEEPSEEK_DATED_ID)
+  // ⚠ 2026-12-03 起上游又下发了 dated，但 id 换成了 `deepseek-v4.1-flash-1017`
+  //   （v4.1，不是旧的 v4）。所以这里按「有没有任一带日期的 DeepSeek」判断，
+  //   而不是死认某一个历史 id —— 见 `DEEPSEEK_DATED_IDS`。
+  const hasDated = rows.some((row) => isDatedDeepSeek(row?.id))
   const out = {}
   for (const row of rows) {
     // 两条都在：dated 固定快照，裸名可能漂移，跳过裸名。
@@ -172,11 +188,17 @@ export async function liveModels(session, fallback, fetcher = fetch) {
       ...(base ? { limit: base.limit, capabilities: base.capabilities } : {}),
     })
   }
-  // 目录里没有的静态条目补回（例如 `auto` 有时不下发），保证菜单稳定
-  for (const [id, shape] of Object.entries(fallback)) {
-    if (hasDated && id === DEEPSEEK_ALIAS_ID) continue // 两条都在时别把裸名补回来
-    if (!out[id]) out[id] = shape
-  }
+  // 活目录拉成功时**只**补 `auto` 这一条，其它静态条目一律以上游为准。
+  //
+  // 为什么不再全量补回（2026-12-03 实测）：上游 2.0.0 删掉了 MiniMax-M3 /
+  // Kimi-k2.6 / qwen-3.8-max / mimo-v2.5 / spark-x，但请求这些 id 仍然 **200**，
+  // 只是 `model` 被静默换成 `spark-x2.6` —— 也就是「菜单里有、能选、也在回话，
+  // 但不是你要的那个模型」。把它补回菜单 = 主动提供一个假选项，比菜单偶尔少一项糟得多。
+  //
+  // `auto` 是唯一例外：它是语义别名而不是具体模型，上游偶发不下发，
+  // 而补回它没有任何「选了 A 得到 B」的风险。
+  const alwaysKeep = "auto"
+  if (!out[alwaysKeep] && fallback[alwaysKeep]) out[alwaysKeep] = fallback[alwaysKeep]
   return out
 }
 

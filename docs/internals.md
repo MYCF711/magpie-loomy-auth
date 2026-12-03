@@ -197,3 +197,29 @@ seedance-2-0-fast · seedance-2-0 · seedance-2-5 · auto
 只剩裸名时把它摆出来，不再从静态表补回已经不存在、且会被回退的 dated id（issue #25）。
 静态表的 DeepSeek 行也一并换成裸名，避免未登录时列出一个已移除的 id。
 
+## 10. 2026-12-03：Loomy 2.0.0 上线，目录又变了一轮
+
+官方 2.0.0（2026-12-03 发布，同日更新日志有记录）带「全新 Harness 内核」，模型目录同时变化。
+`GET /api/v1/models` 实测 13 条，与插件相关的变化四处：
+
+| 变化 | 实测 | 影响 |
+|---|---|---|
+| **新增 dated `deepseek-v4.1-flash-1017`** | 200 · served 同名 · 166 tok/s · 视觉走 `kb.vision` 正常 | 旧 constant 认的是 `deepseek-v4-flash-1017`（v4），换 id 后会误判成「只有裸名」 |
+| **新增 `Hy4-Flash`** | 200 · served 同名 · 170 tok/s · 1M/64K · 视觉/工具/推理齐 | 应进目录 |
+| **新增 3 条 `seedance-*`，`type` 标成 `chat`** | 三条一律 `404 该模型暂未开放，请切换其他模型` | 只看 `type` 会把视频模型放进对话目录，选中必失败 |
+| **删除 MiniMax-M3 / Kimi-k2.6 / qwen-3.8-max / mimo-v2.5 / spark-x** | 请求仍 **200**，但 `model` 被静默换成 `spark-x2.6` | 静态表补回 = 主动提供「选了 A 得到 B」的假选项 |
+
+另有两处次要变化：目录**不再下发倍率**（`(x2.0)` 这类后缀没了，`rate` 全 undefined）；
+新增 `is_default_model` / `is_default_small_model`（目前只有 `spark-x2.6` 两个都是 true）。
+`auto` 的实际落点变成 `Hy4-Flash`。
+
+修法两条，都是「判据换字段」而不是打补丁：
+
+1. **`parseModels` 增加输出模态过滤** —— `type` 是上游自己标错过的字段，
+   `capabilities.output_modalities` 才是「它到底吐什么」。不含 `text` 的直接跳过。
+2. **`liveModels` 不再全量补回静态条目** —— 只补 `auto`（语义别名，补回无风险）。
+   其余以上游当轮下发为准：补回一个已下架 id，用户选中后请求 200 但模型被换掉，
+   比菜单少一项糟得多。
+3. dated 判定改成**清单**（`DEEPSEEK_DATED_IDS`），不再死认单一历史 id ——
+   否则上游换一次 id，插件就会把新的固定版入口藏起来。
+

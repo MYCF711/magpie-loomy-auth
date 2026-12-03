@@ -35,17 +35,26 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy (native))
 
 ## 模型
 
-目录来自 `GET /api/v1/models`（进程内缓存 10 分钟），**实时过滤**：
+目录来自 `GET /api/v1/models`（进程内缓存 10 分钟），**以那一轮上游实际下发的为准**：
 
-- `DeepSeek-V4.1-Flash`（DeepSeek V4.1 Flash，x2.0）
+- `deepseek-v4.1-flash-1017`（DeepSeek V4.1 Flash 1017，x2.0）—— 带日期的固定版
+- `Hy4-Flash`（Hy4 Flash）
 - `GLM-5.3-Flash`（x0.8）
 - `qwen3.8-flash`（x0.8）
-- `spark-x2.6`（x2.5，已不再免费）
+- `spark-x2.6`（x2.5，已不再免费，当前是上游的默认模型）
 - `auto`（自动）
 
-DeepSeek 只有这一条：**2026-12-01 起上游移除了带日期的 `deepseek-v4-flash-1017`**，
-只剩裸名 `DeepSeek-V4.1-Flash`。插件按「两条都在时才优先带日期那条」处理，
-所以现在展示的就是上游给的这个 id —— 再拿着旧 id 去请求，上游会 200 但把模型换成 `spark-x2.6`。
+两条规则值得知道：
+
+1. **DeepSeek 只展示带日期那条。** 上游同时下发裸名 `DeepSeek-V4.1-Flash` 和带日期的
+   `deepseek-v4.1-flash-1017`；裸名不固定快照，所以插件跳过它。带日期的 id **换过版本**
+   （`deepseek-v4-flash-1017` → `deepseek-v4.1-flash-1017`），插件认整张清单而不是死认某一个。
+2. **上游删掉的模型不会留在菜单里。** 上游删模型是不报错的：请求删除的 id 仍然 **200**，
+   只是响应里的 `model` 被静默换成 `spark-x2.6`。所以插件在拿到活目录后只补 `auto` 一条，
+   其余以上游当轮下发为准 —— 宁可菜单少一项，也不给一个「选了 A 得到 B」的假选项。
+
+视频生成模型（`seedance-*`）不会出现在对话模型列表里：上游把它们的 `type` 标成了 `chat`，
+但输出只有视频，实测选中即 `404 该模型暂未开放`。
 
 ## 提示词
 

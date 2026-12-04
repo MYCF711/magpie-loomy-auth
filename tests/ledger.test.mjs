@@ -223,19 +223,43 @@ test("上游 list 形状不对时按空页处理，不崩、不编造消耗", as
 
 // ── ⑧ 反例 P1：6 页全为昨日 daily debit ⇒ 不许因旧日期 complete ─────────
 
-test("反例 P1：6 页全为昨日 daily debit、total 很大 → 翻满 6 页后仍是 partial", async () => {
-  // 「遇到旧日期」只有在**此前已经见过今日 daily 扣分**时，才证明今天的分收全。
-  // 一份从头到尾没有今日记录的快照（pageSize=100 的旧快照就是这样）若被当成 complete，
-  // consumed=0 会被拿去推上限 —— 「快照不含今天」被误读成「今天没花钱」。
+test("P1（issue #31）：今天零消耗的号，首页就下结论，不翻满 6 页", async () => {
+  // 契约在 0.1.40 变了。旧契约是「没见过今日 daily 就不能 complete」，
+  // 意图是防「旧快照不含今天」被误读成「今天没花钱」—— 但它的代价是：
+  // 一个**今天还没被用过**的号永远等不到今日的 daily 行，判据永不成立，
+  // 只能翻满 6 页 → partial → 上限未知 → 额度行没有 limit/占比 →
+  // 临期页归进「无到期」→ 更不会去用。业务日一滚，所有号都沉底。
+  //
+  // 新契约：流水按时间倒序，**首页**最新一条 daily 扣分早于本业务日
+  // ⇒ 今天确实还没有 daily 扣分 ⇒ consumed = 0，且打 emptyDay 标记。
+  // 「旧快照」的风险改由三处承担：emptyDay 标记、调用方不写回凭据
+  // （见 usage 的 quotaToRemember）、以及推导值用实时 pools.daily。
   const pages = Array.from({ length: MAX_PAGES }, () => [debit(YESTERDAY, 100)])
   const { fetcher, calls } = ledger(pages, 4387)
 
   const out = await fetchDailyLedger("session-unused", TODAY, fetcher)
 
-  assert.equal(calls.length, MAX_PAGES, "全是旧日期时必须翻满 6 页，不能第一页就停")
-  assert.equal(out.partial, true, "没见过今日记录就 complete，会把旧快照误判成「今天没花钱」")
+  assert.equal(calls.length, 1, "首页就能判断「今天没花」，不该翻 6 页")
+  assert.equal(out.partial, false)
   assert.equal(out.consumed, 0)
-  assert.equal("today" in out, false)
+  assert.equal(out.emptyDay, true, "必须标记这是「今天零消耗」推出来的，调用方据此不写回凭据")
+  assert.equal(out.today, false)
+  assert.equal(out.latestCycle, YESTERDAY)
+})
+
+test("P1b：首页没有任何 daily 行（全是 credit）→ 不下结论，照旧翻页", async () => {
+  // emptyDay 的结论必须建立在「见过 daily 扣分、且最新一条早于今天」上。
+  // 全是 credit 时连 daily 行都没有，无从判断今天花没花 —— 不许推。
+  // 首页只有 credit；第 2 页起才是昨日的 daily 扣分，total 远大于 6 页能覆盖的量。
+  // 提前收尾只认 page 1，所以这里不许下 emptyDay 结论，只能翻满后如实 partial。
+  const pages = [[credit(100)], ...Array.from({ length: MAX_PAGES }, () => [debit(YESTERDAY, 100)])]
+  const { fetcher, calls } = ledger(pages, 4387)
+
+  const out = await fetchDailyLedger("session-credit-first", TODAY, fetcher)
+
+  assert.ok(calls.length > 1, "首页没有 daily 行时必须继续翻，不能第 1 页就收尾")
+  assert.equal(out.partial, true)
+  assert.equal("emptyDay" in out, false, "没有 daily 行的首页不能证明「今天没花钱」")
 })
 
 // ── ⑨ 反例 P2a：首页只有旧日期 credit ⇒ 不得提前停 ─────────────────────

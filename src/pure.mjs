@@ -133,7 +133,10 @@ function windowsOf(pools, quota, now) {
       used: 100,
       display: "积分已耗尽",
       unit: "积分",
-      ...(quota?.cycleDate ? { resetsAt: beijingResetAt(quota.cycleDate, now) } : {}),
+      // 重置时刻是**确定事实**（北京次日 00:05），与「上限知不知道」无关。
+      // 以前只在 quota.cycleDate 存在时才给，于是凭据里没有当天 cycleDate 的号
+      // 整行没有 resetsAt → 临期页把它归进「无到期」，永远不提醒。
+      resetsAt: beijingResetAt(quota?.cycleDate, now),
     })
     return windows
   }
@@ -159,7 +162,9 @@ function windowsOf(pools, quota, now) {
       aside: true,
       display: `${daily} 积分剩余（今日上限未知）`,
       unit: "积分",
-      ...(quota?.cycleDate ? { resetsAt: beijingResetAt(quota.cycleDate, now) } : {}),
+      // 同上：上限未知不等于「不知道什么时候重置」。周期结束时刻是固定的，
+      // 缺了它这一行就进不了临期表（issue #31 的另一半）。
+      resetsAt: beijingResetAt(quota?.cycleDate, now),
     })
   }
 
@@ -281,7 +286,10 @@ function mergeQuotaReadings(remembered, derived, now) {
       cycleDate: derived?.cycleDate ?? undefined,
       consumed: num(derived?.consumed, 0),
       known: true,
-      source: "derived",
+      // 透传来源：`derived` = 从「今天的扣分 + 当前余额」推的；
+      // `derived-empty` = 今天还没花过（首页没有今天的 daily 行）推的。
+      // 后者靠的是**首页快照**，所以调用方不把它写回凭据（见 quotaToRemember）。
+      source: derived?.source ?? "derived",
     }
   }
 

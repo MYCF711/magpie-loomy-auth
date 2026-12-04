@@ -83,7 +83,15 @@ async function compute(credential, now, fetcher) {
       if (!ledger.partial && (ledger.today || pools.daily > 0)) {
         const value = pools.daily + ledger.consumed
         if (value > 0) {
-          derived = { value, cycleDate, consumed: ledger.consumed, source: "derived" }
+          // emptyDay：今天还没有任何 daily 扣分，今日池没被触动 → 上限 = 当前余额 + 0。
+          // 这个来源不写回凭据（见 quotaToRemember）：首页可能是旧快照，
+          // 估低的那一次读数会自愈，不该在凭据里固化一整天。
+          derived = {
+            value,
+            cycleDate,
+            consumed: ledger.consumed,
+            source: ledger.emptyDay ? "derived-empty" : "derived",
+          }
         }
       }
     } catch {
@@ -117,6 +125,11 @@ async function compute(credential, now, fetcher) {
 export function quotaToRemember(value, credential, now = Date.now()) {
   const quota = value?._quota
   if (!quota?.known || !(quota.value > 0)) return undefined
+  // 「今天还没花过」推出来的上限（derived-empty）**不写回**：
+  // 它靠的是「首页没有今天的 daily 扣分」，而首页可能是旧快照。
+  // 不写回的代价只是下一次读数重新推一遍（多一次流水请求），
+  // 写回错的代价是这个号一整天都被按错的上限路由。
+  if (quota.source === "derived-empty") return undefined
   if (!quota.cycleDate) return undefined
   if (!_pure.quotaCoversCycle(quota.cycleDate, now)) return undefined
   const same = credential.dailyQuota === quota.value && credential.dailyCycleDate === quota.cycleDate

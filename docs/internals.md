@@ -273,3 +273,97 @@ seedance-2-0-fast · seedance-2-0 · seedance-2-5 · auto
 
 判据：`node --test tests/checkin.test.mjs`。
 
+## 12. 2026-12-04：今日池零消耗时上限推不出来（issue #31）
+
+### 现象
+
+业务日一滚（00:05 之后），`今日积分` 窗口变成：
+
+```json
+{ "name": "今日积分", "used": 0, "aside": true,
+  "display": "5000 积分剩余（今日上限未知）", "unit": "积分" }
+```
+
+没有 `limit`、没有占比、**也没有 `resetsAt`**。临期页按到期时间排序，拿不到 `resetsAt`
+就把它归进「无到期 / 不过期」—— 今天满血 5000 分、页面却不提醒你去用，用一次才恢复。
+
+### 根因有两层
+
+**第一层（`fetchDailyLedger` 收尾判据不成立）**
+
+收尾判据是「见过本业务日的 daily 扣分 **且** 见过更早的 daily 扣分」。
+但一个**今天还没被用过**的号永远不会有今天的行 → `sawToday` 恒 false →
+判据永不成立 → 只能翻到 `LEDGER_MAX_PAGES = 6`。实测该号 13442 条流水，
+6 页只覆盖 300 条 → `partial: true` → 推导放弃。
+
+于是闭环：**不用就推不出上限 → 没有 `resetsAt` → 不进临期表 → 更不会去用。**
+业务日一滚，所有还没被用过的号（也就是每天早上全部号）一起沉底。
+
+**第二层（`resetsAt` 被错误地绑在「上限知不知道」上）**
+
+`windowsOf` 的两条分支都写成：
+
+```js
+...(quota?.cycleDate ? { resetsAt: beijingResetAt(quota.cycleDate, now) } : {})
+```
+
+而上限推不出来时 `mergeQuotaReadings` 返的 `cycleDate` 是 `undefined`。
+**但重置时刻是确定事实**（北京次日 00:05），与上限推没推出来无关；
+`beijingResetAt` 本来就自带兜底（`cycleDate` 解析不出来就用 `now` 所在北京日）。
+所以这一层是纯粹的「把已有的事实丢掉」。
+
+### 修法（两处，互相独立）
+
+1. **`windowsOf` 的 `resetsAt` 改为无条件给** —— 三条分支（蹬空 / 上限已知 / 上限未知）
+   一律 `beijingResetAt(quota?.cycleDate, now)`。零代价：不改变 `used` / `aside` /
+   `display` 任何语义，只是补上一个已知事实。
+2. **`fetchDailyLedger` 首页提前收尾** —— 流水按时间倒序，首页里最新一条 daily 扣分
+   早于本业务日 ⇒ 今天确实还没有任何 daily 扣分 ⇒ `consumed = 0`。
+
+第 2 条自带三条自我限制：
+
+| 限制 | 为什么 |
+|---|---|
+| 只认 `page 1` | 后续页是更早的历史，从它下结论没有「最新」的依据 |
+| 首页必须**存在** daily 扣分行 | 全是 credit / permanent 时无从判断今天花没花，照旧翻页 |
+| 结论打 `emptyDay` 标记 | 调用方据此标 `derived-empty` 并**不写回凭据** |
+
+### `derived-empty` 为什么不写回凭据
+
+首页万一是不含今天的旧快照，这个上限可能偏低。此时 `pools.daily` 已经是**实时余额**，
+所以推出来的 `value = pools.daily + 0` 会**偏保守**（号显得更空，不会显得更满）。
+
+- 不写回的代价：下一次读数重新推一遍（一次流水请求）；
+- 写回的代价：这个号一整天都被按错的上限路由。
+
+选不写回。`quotaToRemember` 里 `if (quota.source === "derived-empty") return undefined`。
+
+### 顺带的收益：请求数
+
+零消耗的号从「翻满 6 页」变成「1 页」。实测：
+
+```
+loomy#3k1gop   请求 1 页  {partial:false, consumed:0, today:false, emptyDay:true}
+loomy#5u8tml   请求 1 页  {partial:false, consumed:17, today:true}
+```
+
+### 真机验证（2026-12-04，修复后）
+
+三个今日未使用的号：
+
+```
+loomy#3k1gop   pools.daily=5000  ledger{emptyDay:true}  quota{source:derived-empty, value:5000}
+               窗口{used:0, display:"5000 / 5000 积分", limit:5000, resetsAt:"2026-12-04T16:05:00.000Z"}
+loomy#yqc5b2   同上
+loomy          同上
+```
+
+修复前这三个号都只有「5000 积分剩余（今日上限未知）」且无 `resetsAt`。
+
+### 判据
+
+`node --test tests/ledger.test.mjs tests/semantics.test.mjs`。
+契约变更点：旧的「反例 P1（翻满 6 页仍 partial）」已被 issue #31 的契约取代，
+「旧快照」风险改由 `emptyDay` 标记 + 不写回凭据 + 用实时 `pools.daily` 三处承担；
+「首页没有 daily 行不许下结论」由新的 P1b 与既有 P2a/P2b 锁住。
+

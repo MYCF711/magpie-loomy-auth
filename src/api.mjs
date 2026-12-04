@@ -232,6 +232,40 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
       complete = true
       break
     }
+    // ── 「今天一分都没花」的提前收尾（issue #31）────────────────────────
+    //
+    // 上面的收尾判据要求「见过今天的 daily 扣分 + 见过更早的 daily 扣分」。
+    // 可一个**今天还没被用过**的号永远不会有今天的行 → sawToday 恒为 false →
+    // 判据永不成立 → 只能翻到 LEDGER_MAX_PAGES。流水多的号（实测 13442 条，
+    // 6 页只覆盖 300 条）翻不完 → partial → 上限未知 → 额度行没有 limit/占比
+    // → 临期页把它归进「无到期」。
+    //
+    // 于是闭环：不用就推不出上限 → 不进临期表 → 更不会去用。业务日一滚，
+    // 所有还没被用过的号（也就是每天早上的全部号）都沉底。
+    //
+    // 只在**首页**下这个结论：流水按时间倒序，首页里最新的一条 daily 扣分
+    // 早于本业务日 ⇒ 今天确实还没有任何 daily 扣分 ⇒ consumed = 0。
+    //
+    // 三条自我限制，缺一不可：
+    //   (a) 只认 page 1 —— 后续页是更早的历史，从它下结论没有「最新」的依据；
+    //   (b) 首页必须**存在** daily 扣分行 —— 全是 credit / permanent 时不下结论
+    //       （那些行不能证明「今天没花过分」），照旧翻页；
+    //   (c) 结论打 `emptyDay` 标记，调用方据此标 `derived-empty` 并**不写回凭据**
+    //       —— 首页万一是不含今天的旧快照，这个上限可能偏低（那时 pools.daily
+    //       已经是实时余额，推出来偏保守：号显得更空，不会显得更满），
+    //       错也只错这一次读数，不会在凭据里固化一整天。
+    if (page === 1 && !sawToday) {
+      const newestDaily = list.find((r) => isDailyDebit(r) && dateOf(r) !== "")
+      if (newestDaily && dateOf(newestDaily) < cycleDate) {
+        return {
+          partial: false,
+          consumed: 0,
+          latestCycle: dateOf(newestDaily),
+          today: false,
+          emptyDay: true,
+        }
+      }
+    }
   }
   if (!complete) return { partial: true, consumed: 0, latestCycle: undefined }
 

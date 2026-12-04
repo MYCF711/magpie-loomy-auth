@@ -3,6 +3,24 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.1.40 — 2026-12-04
+
+修 issue #31：今日池零消耗时上限永远推不出来，额度行没有 `resetsAt`、不进临期表。
+
+- **`resetsAt` 改为无条件给**（`src/pure.mjs` 的 `windowsOf`）：重置时刻是北京次日 00:05，
+  与「上限知不知道」无关。以前只在 `quota.cycleDate` 存在时才给，而上限推不出来时它是
+  `undefined`，于是三条分支里有两条整行没有 `resetsAt` —— 临期页把它归进「无到期」。
+- **首页零消耗提前收尾**（`src/api.mjs` 的 `fetchDailyLedger`）：收尾判据要求「见过今天的
+  daily 行 + 见过更早的」，可今天没用过的号永远等不到今天的行，判据永不成立 → 翻满 6 页
+  → `partial` → 上限未知。现在首页里最新一条 daily 扣分早于本业务日 ⇒ `consumed=0`。
+- **标记 `emptyDay` / `derived-empty`**（`src/api.mjs` / `src/pure.mjs` / `src/usage.mjs`）：
+  这个上限靠的是「首页快照」，所以**不写回凭据**（`quotaToRemember` 跳过）。推低了只影响
+  一次读数（而且方向保守：用实时 `pools.daily` 算，号显得更空而不是更满），不会固化一整天。
+- 顺带：零消耗的号从「翻满 6 页」变成「1 页」，少 5 次请求。
+
+真机验证（三个今日未使用的号）：`limit=5000`、`used=0`、`resetsAt=2026-12-04T16:05:00Z`
+全部出现，修复前这三项都没有。
+
 ## 0.1.39 — 2026-12-04
 
 - **签到不再静默失败**：上游 2026-12-04 起对发积分的端点加了极验人机验证
